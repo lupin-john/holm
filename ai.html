@@ -145,7 +145,7 @@ async function downloadModel(base) {
       await cache.put(url, new Response(blob, { headers: { "Content-Type": "application/octet-stream" } }));
     }
   };
-  try { await Promise.all([worker(), worker(), worker()]); } finally { clearInterval(tick); }
+  try { await Promise.all(Array.from({ length: 6 }, worker)); } finally { clearInterval(tick); }
 }
 
 async function wake() {
