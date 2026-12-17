@@ -88,16 +88,21 @@ function systemPrompt() {
 
 // ---- AI 깨우기 (모델 내려받고 불러오기) ----
 $("start").onclick = async () => {
+  $("stat").textContent = "그래픽 칩 확인 중...";
   if (!navigator.gpu) return $("stat").textContent = "이 브라우저는 WebGPU를 지원하지 않아요. 최신 크롬으로 열어 주세요.";
   const ad = await navigator.gpu.requestAdapter();
   if (!ad) return $("stat").textContent = "이 기기의 그래픽 칩을 쓸 수 없어요.";
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
   const id = `Qwen2.5-${$("size").value}-Instruct-${q}-MLC`;
   $("start").disabled = true; $("bar").hidden = false;
+  $("stat").textContent = "엔진 준비 중... (" + id + ")";
+  let moved = false;
+  const wd = setTimeout(() => { if (!moved) $("stat").textContent = "40초째 시작을 못 하고 있어요. 삼성 인터넷이라면 크롬으로 열어 보세요."; }, 40000);
   try {
     engine = await webllm.CreateMLCEngine(id, {
-      initProgressCallback: r => { $("bar").value = r.progress; $("stat").textContent = r.text; }
+      initProgressCallback: r => { moved = true; $("bar").value = r.progress; $("stat").textContent = r.text; }
     });
+    clearTimeout(wd);
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
