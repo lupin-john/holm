@@ -83,7 +83,71 @@ function systemPrompt() {
 }
 
 // ---- AI 깨우기 (모델 내려받고 불러오기) ----
-let tries = 0, best = 0;
+// ---- 내가 직접 만든 다운로더: 끊겨도 받던 자리부터 이어받고, 멈추면 다시 연결 ----
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function getFile(url, size, onProg) {
+  let parts = [], got = 0, fails = 0;
+  while (got < size) {
+    const ac = new AbortController(); let timer;
+    const kick = () => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), 20000); }; // 20초 동안 한 바이트도 안 오면 끊고 다시
+    try {
+      kick();
+      const res = await fetch(url, { signal: ac.signal, cache: "no-store", headers: got ? { Range: `bytes=${got}-` } : {} });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (got && res.status !== 206) { onProg(-got); parts = []; got = 0; } // 이어받기 미지원이면 처음부터
+      const rd = res.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        kick(); parts.push(value); got += value.length; onProg(value.length); fails = 0;
+      }
+      clearTimeout(timer);
+      if (got > size) { onProg(-got); parts = []; got = 0; throw new Error("size mismatch"); }
+    } catch (e) {
+      clearTimeout(timer);
+      if (++fails > 60) throw e;
+      await sleep(Math.min(1000 * fails, 10000));
+    }
+  }
+  return new Blob(parts);
+}
+
+async function downloadModel(base) {
+  const cache = await caches.open("webllm/model"); // WebLLM이 찾아보는 바로 그 저장소
+  const mUrl = base + "tensor-cache.json";
+  let man = await cache.match(mUrl);
+  if (!man) {
+    for (let i = 0; !man; i++) {
+      try { const r = await fetch(mUrl, { cache: "no-store" }); if (!r.ok) throw 0; await cache.put(mUrl, r.clone()); man = r; }
+      catch { if (i > 30) throw new Error("모델 목록을 못 받았어요. 인터넷 연결을 확인하세요."); await sleep(2000); }
+    }
+  }
+  const list = (await man.json()).records;
+  const total = list.reduce((a, r) => a + r.nbytes, 0);
+  const have = new Set((await cache.keys()).map(r => r.url));
+  let done = 0, live = 0;
+  for (const r of list) if (have.has(base + r.dataPath)) done += r.nbytes;
+  const todo = list.filter(r => !have.has(base + r.dataPath));
+  if (!todo.length) return;
+  const MB = b => (b / 1048576).toFixed(0), start = done, t0 = Date.now();
+  const tick = setInterval(() => {
+    const got = done + live, sec = (Date.now() - t0) / 1000, sp = (got - start) / Math.max(sec, 1);
+    const left = sp > 0 ? Math.ceil((total - got) / sp / 60) : "?";
+    $("bar").value = got / total;
+    $("stat").textContent = `AI 뇌 내려받는 중: ${MB(got)} / ${MB(total)}MB (${Math.floor(got / total * 100)}%)\n속도 ${(sp / 1048576).toFixed(1)}MB/s · 남은 시간 약 ${left}분\n끝날 때까지 크롬 화면을 켜 두세요. 끊겨도 자동으로 이어받아요.`;
+  }, 1000);
+  const queue = [...todo];
+  const worker = async () => {
+    for (let r; (r = queue.shift());) {
+      const url = base + r.dataPath;
+      const blob = await getFile(url, r.nbytes, n => live += n);
+      live -= blob.size; done += blob.size;
+      await cache.put(url, new Response(blob, { headers: { "Content-Type": "application/octet-stream" } }));
+    }
+  };
+  try { await Promise.all([worker(), worker(), worker()]); } finally { clearInterval(tick); }
+}
+
 async function wake() {
   $("stat").textContent = "그래픽 칩 확인 중...";
   if (!navigator.gpu) return $("stat").textContent = "이 브라우저는 WebGPU를 지원하지 않아요. 최신 크롬으로 열어 주세요.";
@@ -91,42 +155,37 @@ async function wake() {
   if (!ad) return $("stat").textContent = "이 기기의 그래픽 칩을 쓸 수 없어요.";
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
   const id = `Qwen2.5-3B-Instruct-${q}-MLC`;
+  const base = `https://huggingface.co/mlc-ai/${id}/resolve/main/`;
   $("start").hidden = true;
-  // 다운로드 중 화면이 꺼지면 연결이 끊기므로 화면을 켜 둠
-  let lock = null; try { lock = await navigator.wakeLock?.request("screen"); } catch {}
-  $("stat").textContent = "엔진 준비 중...";
-  // 진행 상황 + 경과 시간 표시, 60초 동안 진행이 없으면 다른 저장 방식으로 바꿔 둠
-  const t0 = Date.now(); let last = Date.now(), msg = "엔진 준비 중";
-  const wd = setInterval(() => {
-    const idle = (Date.now() - last) / 1000 | 0;
-    let tip = "";
-    if (idle >= 60) {
-      if (S.cache !== "indexeddb") { S.cache = "indexeddb"; save(); }
-      tip = "\n60초째 진행이 없어요. 저장 방식을 바꿔 뒀으니 새로고침해 보세요.";
-    }
-    $("stat").textContent = `${msg} · ${(Date.now() - t0) / 1000 | 0}초 경과${tip}`;
-  }, 1000);
+  // 예전 방식으로 받다 만 찌꺼기 정리
+  if (S.cache) { delete S.cache; save(); try { indexedDB.deleteDatabase("webllm/model"); } catch {} }
+  let lock = null; try { lock = await navigator.wakeLock?.request("screen"); } catch {} // 화면 꺼짐 방지
+  try { await navigator.storage?.persist?.(); } catch {}
   try {
-    engine = await webllm.CreateMLCEngine(id, {
-      appConfig: { ...webllm.prebuiltAppConfig, cacheBackend: S.cache || "cache" },
-      initProgressCallback: r => { last = Date.now(); if (r.progress > best) { best = r.progress; tries = 0; } msg = r.text; $("bar").value = r.progress; }
-    });
-    clearInterval(wd); tries = 0; lock?.release();
+    $("stat").textContent = "준비 중...";
+    // 탭을 여러 개 열어도 한 탭만 내려받게 함
+    if (navigator.locks) await navigator.locks.request("holm-ai-download", () => downloadModel(base));
+    else await downloadModel(base);
+    $("stat").textContent = "AI 뇌를 그래픽 칩에 올리는 중... (1분쯤 걸려요)";
+    for (let i = 1; ; i++) { // 설정 파일 같은 작은 파일이 끊겨도 몇 번 더 시도
+      try {
+        engine = await webllm.CreateMLCEngine(id, {
+          initProgressCallback: r => { $("bar").value = r.progress; $("stat").textContent = "AI 뇌를 그래픽 칩에 올리는 중... " + Math.floor(r.progress * 100) + "%"; }
+        });
+        break;
+      } catch (e) { if (i >= 5 || !/fetch|network|Cache/i.test(e.message)) throw e; await sleep(3000); }
+    }
+    lock?.release();
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
-    clearInterval(wd); lock?.release();
-    // 다운로드 중 끊기면 자동으로 이어받기 (받은 조각은 저장돼 있어서 이어서 받음)
-    if (++tries <= 10 && /network|fetch|Cache|store/i.test(e.message)) {
-      $("stat").textContent = `연결이 끊겨서 이어받는 중... (${tries}/10, 받은 양 ${Math.round(best * 100)}%)`;
-      return setTimeout(wake, 3000);
-    }
-    $("stat").textContent = "실패: " + e.message;
+    lock?.release();
+    $("stat").textContent = "실패: " + e.message + "\n다시 시도를 누르면 받던 자리부터 이어받아요.";
     $("start").hidden = false;
   }
 }
-$("start").onclick = () => { tries = 0; wake(); };
+$("start").onclick = wake;
 
 // ---- 메시지 보내기 ----
 $("f").onsubmit = async e => {
