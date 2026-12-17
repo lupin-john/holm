@@ -83,6 +83,7 @@ function systemPrompt() {
 }
 
 // ---- AI 깨우기 (모델 내려받고 불러오기) ----
+let tries = 0;
 async function wake() {
   $("stat").textContent = "그래픽 칩 확인 중...";
   if (!navigator.gpu) return $("stat").textContent = "이 브라우저는 WebGPU를 지원하지 않아요. 최신 크롬으로 열어 주세요.";
@@ -108,17 +109,22 @@ async function wake() {
       appConfig: { ...webllm.prebuiltAppConfig, cacheBackend: S.cache || "cache" },
       initProgressCallback: r => { last = Date.now(); msg = r.text; $("bar").value = r.progress; }
     });
-    clearInterval(wd);
+    clearInterval(wd); tries = 0;
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
     clearInterval(wd);
+    // 다운로드 중 끊기면 자동으로 이어받기 (받은 조각은 저장돼 있어서 이어서 받음)
+    if (++tries <= 8 && /network|fetch|Cache/i.test(e.message)) {
+      $("stat").textContent = `연결이 끊겨서 이어받는 중... (${tries}/8)`;
+      return setTimeout(wake, 3000);
+    }
     $("stat").textContent = "실패: " + e.message;
     $("start").hidden = false;
   }
 }
-$("start").onclick = wake;
+$("start").onclick = () => { tries = 0; wake(); };
 
 // ---- 메시지 보내기 ----
 $("f").onsubmit = async e => {
