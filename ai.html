@@ -32,14 +32,9 @@ dialog label{display:block;margin:10px 0 4px;color:var(--dim);font-size:14px}
 <header><b id="title">나의 AI</b><button class="g" id="setBtn">설정</button></header>
 
 <div id="setup">
-  <select id="size">
-    <option value="0.5B">가벼운 뇌 (0.5B, 약 0.4GB) - 빠름, 덜 똑똑함</option>
-    <option value="1.5B" selected>보통 뇌 (1.5B, 약 1GB) - 추천</option>
-    <option value="3B">큰 뇌 (3B, 약 2GB) - 고사양 기기만</option>
-  </select>
-  <button id="start">AI 깨우기</button>
-  <progress id="bar" max="1" value="0" hidden></progress>
-  <div id="stat" class="sys">처음 한 번은 모델을 내려받아요. 와이파이에서 하세요.</div>
+  <button id="start" hidden>다시 시도</button>
+  <progress id="bar" max="1" value="0"></progress>
+  <div id="stat" class="sys">AI를 깨우는 중... 처음 한 번만 약 2GB를 내려받아요.</div>
 </div>
 
 <main id="log"></main>
@@ -88,14 +83,14 @@ function systemPrompt() {
 }
 
 // ---- AI 깨우기 (모델 내려받고 불러오기) ----
-$("start").onclick = async () => {
+async function wake() {
   $("stat").textContent = "그래픽 칩 확인 중...";
   if (!navigator.gpu) return $("stat").textContent = "이 브라우저는 WebGPU를 지원하지 않아요. 최신 크롬으로 열어 주세요.";
   const ad = await navigator.gpu.requestAdapter();
   if (!ad) return $("stat").textContent = "이 기기의 그래픽 칩을 쓸 수 없어요.";
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
-  const id = `Qwen2.5-${$("size").value}-Instruct-${q}-MLC`;
-  $("start").disabled = true; $("bar").hidden = false;
+  const id = `Qwen2.5-3B-Instruct-${q}-MLC`;
+  $("start").hidden = true;
   $("stat").textContent = "엔진 준비 중...";
   // 진행 상황 + 경과 시간 표시, 60초 동안 진행이 없으면 다른 저장 방식으로 바꿔 둠
   const t0 = Date.now(); let last = Date.now(), msg = "엔진 준비 중";
@@ -104,7 +99,7 @@ $("start").onclick = async () => {
     let tip = "";
     if (idle >= 60) {
       if (S.cache !== "indexeddb") { S.cache = "indexeddb"; save(); }
-      tip = "\n60초째 진행이 없어요. 저장 방식을 바꿔 뒀으니 새로고침 후 다시 눌러 보세요. 그래도 안 되면 가벼운 뇌로 시험해 보세요.";
+      tip = "\n60초째 진행이 없어요. 저장 방식을 바꿔 뒀으니 새로고침해 보세요.";
     }
     $("stat").textContent = `${msg} · ${(Date.now() - t0) / 1000 | 0}초 경과${tip}`;
   }, 1000);
@@ -119,10 +114,11 @@ $("start").onclick = async () => {
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
     clearInterval(wd);
-    $("stat").textContent = "실패: " + e.message + " (더 작은 뇌를 골라 보세요)";
-    $("start").disabled = false;
+    $("stat").textContent = "실패: " + e.message;
+    $("start").hidden = false;
   }
-};
+}
+$("start").onclick = wake;
 
 // ---- 메시지 보내기 ----
 $("f").onsubmit = async e => {
@@ -177,5 +173,6 @@ $("clr").onclick = () => { S.chat = []; save(); redraw(); $("dlg").close(); };
 $("cls").onclick = () => $("dlg").close();
 
 redraw();
+wake();
 </script>
 </body></html>
