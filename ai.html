@@ -16,6 +16,7 @@ button:disabled{opacity:.5}
 .user{align-self:flex-end;background:var(--me);color:#fff}
 .bot{align-self:flex-start;background:var(--card)}
 .sys{align-self:center;color:var(--dim);font-size:14px;text-align:center}
+#stat{white-space:pre-line}
 #setup{padding:16px;display:grid;gap:10px;border-bottom:1px solid var(--line)}
 select,input,textarea{font:inherit;font-size:16px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
 progress{width:100%;height:10px}
@@ -95,18 +96,29 @@ $("start").onclick = async () => {
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
   const id = `Qwen2.5-${$("size").value}-Instruct-${q}-MLC`;
   $("start").disabled = true; $("bar").hidden = false;
-  $("stat").textContent = "엔진 준비 중... (" + id + ")";
-  let moved = false;
-  const wd = setTimeout(() => { if (!moved) $("stat").textContent = "40초째 시작을 못 하고 있어요. 삼성 인터넷이라면 크롬으로 열어 보세요."; }, 40000);
+  $("stat").textContent = "엔진 준비 중...";
+  // 진행 상황 + 경과 시간 표시, 60초 동안 진행이 없으면 다른 저장 방식으로 바꿔 둠
+  const t0 = Date.now(); let last = Date.now(), msg = "엔진 준비 중";
+  const wd = setInterval(() => {
+    const idle = (Date.now() - last) / 1000 | 0;
+    let tip = "";
+    if (idle >= 60) {
+      if (S.cache !== "indexeddb") { S.cache = "indexeddb"; save(); }
+      tip = "\n60초째 진행이 없어요. 저장 방식을 바꿔 뒀으니 새로고침 후 다시 눌러 보세요. 그래도 안 되면 가벼운 뇌로 시험해 보세요.";
+    }
+    $("stat").textContent = `${msg} · ${(Date.now() - t0) / 1000 | 0}초 경과${tip}`;
+  }, 1000);
   try {
     engine = await webllm.CreateMLCEngine(id, {
-      initProgressCallback: r => { moved = true; $("bar").value = r.progress; $("stat").textContent = r.text; }
+      appConfig: { ...webllm.prebuiltAppConfig, cacheBackend: S.cache || "cache" },
+      initProgressCallback: r => { last = Date.now(); msg = r.text; $("bar").value = r.progress; }
     });
-    clearTimeout(wd);
+    clearInterval(wd);
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
+    clearInterval(wd);
     $("stat").textContent = "실패: " + e.message + " (더 작은 뇌를 골라 보세요)";
     $("start").disabled = false;
   }
