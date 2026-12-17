@@ -34,7 +34,7 @@ dialog label{display:block;margin:10px 0 4px;color:var(--dim);font-size:14px}
 <div id="setup">
   <button id="start" hidden>다시 시도</button>
   <progress id="bar" max="1" value="0"></progress>
-  <div id="stat" class="sys">AI를 깨우는 중... 처음 한 번만 약 2GB를 내려받아요.</div>
+  <div id="stat" class="sys">AI를 깨우는 중... 처음 한 번만 약 2GB를 내려받아요. 끝날 때까지 다른 앱으로 가지 마세요.</div>
 </div>
 
 <main id="log"></main>
@@ -92,6 +92,8 @@ async function wake() {
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
   const id = `Qwen2.5-3B-Instruct-${q}-MLC`;
   $("start").hidden = true;
+  // 다운로드 중 화면이 꺼지면 연결이 끊기므로 화면을 켜 둠
+  let lock = null; try { lock = await navigator.wakeLock?.request("screen"); } catch {}
   $("stat").textContent = "엔진 준비 중...";
   // 진행 상황 + 경과 시간 표시, 60초 동안 진행이 없으면 다른 저장 방식으로 바꿔 둠
   const t0 = Date.now(); let last = Date.now(), msg = "엔진 준비 중";
@@ -109,12 +111,12 @@ async function wake() {
       appConfig: { ...webllm.prebuiltAppConfig, cacheBackend: S.cache || "cache" },
       initProgressCallback: r => { last = Date.now(); if (r.progress > best) { best = r.progress; tries = 0; } msg = r.text; $("bar").value = r.progress; }
     });
-    clearInterval(wd); tries = 0;
+    clearInterval(wd); tries = 0; lock?.release();
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
-    clearInterval(wd);
+    clearInterval(wd); lock?.release();
     // 다운로드 중 끊기면 자동으로 이어받기 (받은 조각은 저장돼 있어서 이어서 받음)
     if (++tries <= 10 && /network|fetch|Cache|store/i.test(e.message)) {
       $("stat").textContent = `연결이 끊겨서 이어받는 중... (${tries}/10, 받은 양 ${Math.round(best * 100)}%)`;
