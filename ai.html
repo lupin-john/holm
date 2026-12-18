@@ -16,6 +16,7 @@ button:disabled{opacity:.5}
 .user{align-self:flex-end;background:var(--me);color:#fff}
 .bot{align-self:flex-start;background:var(--card)}
 .sys{align-self:center;color:var(--dim);font-size:14px;text-align:center}
+[hidden]{display:none!important}
 #stat{white-space:pre-line}
 #setup{padding:16px;display:grid;gap:10px;border-bottom:1px solid var(--line)}
 select,input,textarea{font:inherit;font-size:16px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
@@ -148,6 +149,20 @@ async function downloadModel(base) {
   try { await Promise.all(Array.from({ length: 6 }, worker)); } finally { clearInterval(tick); }
 }
 
+// 그래픽 메모리가 모자라면 한 단계 작은 뇌로 바꾸고 새로고침
+let curSize = null;
+async function downsize() {
+  const next = { "3B": "1.5B", "1.5B": "0.5B" }[curSize];
+  $("setup").hidden = false; $("start").hidden = true;
+  if (!next) { $("stat").textContent = "이 기기는 가장 작은 뇌도 올릴 그래픽 메모리가 부족해요. 다른 기기에서 열어 보세요."; return false; }
+  S.size = next; save();
+  $("stat").textContent = `이 기기는 ${curSize} 뇌를 돌릴 그래픽 메모리가 부족해요. ${next} 뇌로 바꿔서 다시 시작해요...`;
+  try { const c = await caches.open("webllm/model"); for (const k of await c.keys()) if (k.url.includes(`-${curSize}-`)) await c.delete(k); } catch {}
+  setTimeout(() => location.reload(), 3000);
+  return true;
+}
+const isOOM = m => /lost|memory|OOM|not loaded/i.test(m);
+
 async function wake() {
   $("stat").textContent = "그래픽 칩 확인 중...";
   if (!navigator.gpu) return $("stat").textContent = "이 브라우저는 WebGPU를 지원하지 않아요. 최신 크롬으로 열어 주세요.";
@@ -155,7 +170,7 @@ async function wake() {
   if (!ad) return $("stat").textContent = "이 기기의 그래픽 칩을 쓸 수 없어요.";
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
   // 큰 뇌부터 시도하고, 그래픽 메모리가 모자라면 한 단계씩 작은 뇌로 자동 전환 (기기마다 기억)
-  const size = S.size || "3B";
+  const size = curSize = S.size || "3B";
   const id = `Qwen2.5-${size}-Instruct-${q}-MLC`;
   const base = `https://huggingface.co/mlc-ai/${id}/resolve/main/`;
   $("start").hidden = true;
@@ -177,19 +192,17 @@ async function wake() {
         break;
       } catch (e) { if (i >= 5 || !/fetch|network|Cache/i.test(e.message)) throw e; await sleep(3000); }
     }
+    // 실제로 한 글자 만들어 보며 그래픽 칩에서 정말 돌아가는지 확인
+    $("stat").textContent = "AI가 제대로 돌아가는지 확인하는 중...";
+    await engine.chat.completions.create({ messages: [{ role: "user", content: "hi" }], max_tokens: 1 });
+    await engine.resetChat();
     lock?.release();
     $("setup").hidden = true;
     $("q").disabled = $("send").disabled = false;
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
     lock?.release();
-    const next = { "3B": "1.5B", "1.5B": "0.5B" }[size];
-    if (next && /lost|memory|OOM/i.test(e.message)) {
-      S.size = next; save();
-      $("stat").textContent = `이 기기는 ${size} 뇌를 올릴 그래픽 메모리가 부족해요. ${next} 뇌로 바꿔서 다시 시작해요...`;
-      try { const c = await caches.open("webllm/model"); for (const k of await c.keys()) if (k.url.includes(`-${size}-`)) await c.delete(k); } catch {} // 못 쓰는 큰 뇌 파일 지워서 공간 확보
-      return setTimeout(() => location.reload(), 3000);
-    }
+    if (isOOM(e.message) && await downsize()) return;
     $("stat").textContent = "실패: " + e.message + "\n다시 시도를 누르면 받던 자리부터 이어받아요.";
     $("start").hidden = false;
   }
@@ -224,7 +237,10 @@ $("f").onsubmit = async e => {
       out.textContent = reply;
       $("log").scrollTop = $("log").scrollHeight;
     }
-  } catch (err) { reply = reply || "(오류: " + err.message + ")"; out.textContent = reply; }
+  } catch (err) {
+    if (isOOM(err.message)) { out.remove(); S.chat.pop(); save(); busy = false; $("send").textContent = "보내기"; $("q").disabled = $("send").disabled = true; return downsize(); }
+    reply = reply || "(오류: " + err.message + ")"; out.textContent = reply;
+  }
   S.chat.push({ role: "assistant", content: reply });
   save();
   busy = false; $("send").textContent = "보내기";
