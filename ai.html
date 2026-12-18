@@ -154,7 +154,9 @@ async function wake() {
   const ad = await navigator.gpu.requestAdapter();
   if (!ad) return $("stat").textContent = "이 기기의 그래픽 칩을 쓸 수 없어요.";
   const q = ad.features.has("shader-f16") ? "q4f16_1" : "q4f32_1";
-  const id = `Qwen2.5-3B-Instruct-${q}-MLC`;
+  // 큰 뇌부터 시도하고, 그래픽 메모리가 모자라면 한 단계씩 작은 뇌로 자동 전환 (기기마다 기억)
+  const size = S.size || "3B";
+  const id = `Qwen2.5-${size}-Instruct-${q}-MLC`;
   const base = `https://huggingface.co/mlc-ai/${id}/resolve/main/`;
   $("start").hidden = true;
   // 예전 방식으로 받다 만 찌꺼기 정리
@@ -171,7 +173,7 @@ async function wake() {
       try {
         engine = await webllm.CreateMLCEngine(id, {
           initProgressCallback: r => { $("bar").value = r.progress; $("stat").textContent = "AI 뇌를 그래픽 칩에 올리는 중... " + Math.floor(r.progress * 100) + "%"; }
-        });
+        }, { context_window_size: 2048 }); // 대화 기억 창을 줄여 메모리 절약
         break;
       } catch (e) { if (i >= 5 || !/fetch|network|Cache/i.test(e.message)) throw e; await sleep(3000); }
     }
@@ -181,6 +183,13 @@ async function wake() {
     if (!S.chat.length) bubble("sys", `${S.name}가 깨어났어요. 말을 걸어 보세요!`);
   } catch (e) {
     lock?.release();
+    const next = { "3B": "1.5B", "1.5B": "0.5B" }[size];
+    if (next && /lost|memory|OOM/i.test(e.message)) {
+      S.size = next; save();
+      $("stat").textContent = `이 기기는 ${size} 뇌를 올릴 그래픽 메모리가 부족해요. ${next} 뇌로 바꿔서 다시 시작해요...`;
+      try { const c = await caches.open("webllm/model"); for (const k of await c.keys()) if (k.url.includes(`-${size}-`)) await c.delete(k); } catch {} // 못 쓰는 큰 뇌 파일 지워서 공간 확보
+      return setTimeout(() => location.reload(), 3000);
+    }
     $("stat").textContent = "실패: " + e.message + "\n다시 시도를 누르면 받던 자리부터 이어받아요.";
     $("start").hidden = false;
   }
